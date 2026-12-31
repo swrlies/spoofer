@@ -30,6 +30,9 @@ local sc = ReplicatedStorage:WaitForChild("StandOutCustomization", 15)
 local Appearance = sc and require(sc:WaitForChild("Appearance"))
 local LookCode = sc and require(sc:WaitForChild("LookCode"))
 
+-- Easily revertible background toggle: set to false to put the image back on the Level tab only
+local USE_FULL_BG_IMAGE = true
+
 -- Dexori Palette
 local C_BG = Color3.fromRGB(10, 11, 15)
 local C_CARD = Color3.fromRGB(15, 17, 23)
@@ -140,6 +143,7 @@ local sg = Instance.new("ScreenGui")
 sg.Name = "StandOut_OutfitCopier"
 sg.ResetOnSpawn = false
 sg.DisplayOrder = 500
+sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 sg.Parent = PlayerGui
 
 local main = Instance.new("Frame")
@@ -151,6 +155,23 @@ main.ClipsDescendants = true
 main.Parent = sg
 corner(main, 10)
 stroke(main, C_BORDER, 1, 0)
+
+if USE_FULL_BG_IMAGE then
+	local bgImg = Instance.new("ImageLabel")
+	bgImg.Position = UDim2.fromOffset(0, 74)
+	bgImg.Size = UDim2.new(1, 0, 1, -102)
+	bgImg.BackgroundTransparency = 1
+	bgImg.ImageTransparency = 0.5
+	bgImg.ScaleType = Enum.ScaleType.Crop
+	bgImg.ZIndex = 0
+	bgImg.Parent = main
+	pcall(function()
+		local assetFn = (typeof(getcustomasset) == "function" and getcustomasset) or (typeof(getsynasset) == "function" and getsynasset)
+		if assetFn and typeof(isfile) == "function" and isfile("StandOut_Configs/level_banner.jpg") then
+			bgImg.Image = assetFn("StandOut_Configs/level_banner.jpg")
+		end
+	end)
+end
 
 -- Header
 local header = Instance.new("Frame")
@@ -382,6 +403,7 @@ local function makeCard(parent, titleText, pos, size)
 	card.Position = pos
 	card.Size = size
 	card.BackgroundColor3 = C_CARD
+	card.BackgroundTransparency = USE_FULL_BG_IMAGE and 0.25 or 0
 	card.BorderSizePixel = 0
 	card.Parent = parent
 	corner(card, 8)
@@ -669,7 +691,6 @@ rebuildOutfits = function()
 	table.sort(keys, function(a, b) return a:lower() < b:lower() end)
 	for idx, key in ipairs(keys) do
 		local entry = savedOutfits[key]
-		local isSel = (prefs.selectedKey == key)
 		local row = Instance.new("Frame")
 		row.Size = UDim2.new(1, 0, 0, 42)
 		row.BackgroundColor3 = C_ROW
@@ -677,7 +698,7 @@ rebuildOutfits = function()
 		row.LayoutOrder = idx
 		row.Parent = oScroll
 		corner(row, 6)
-		stroke(row, isSel and C_ACCENT or C_BORDER, 1, 0)
+		stroke(row, C_ACCENT, 1, 0)
 
 		local nameLbl = Instance.new("TextLabel")
 		nameLbl.Text = tostring(entry.name or key)
@@ -1368,20 +1389,22 @@ lNote.Size = UDim2.new(1, 0, 0, 20)
 lNote.TextXAlignment = Enum.TextXAlignment.Left
 lNote.Parent = lCard
 
-local lImg = Instance.new("ImageLabel")
-lImg.Position = UDim2.fromOffset(0, 153)
-lImg.Size = UDim2.new(1, 0, 1, -153)
-lImg.BackgroundTransparency = 1
-lImg.ScaleType = Enum.ScaleType.Fit
-lImg.Parent = pLevel
-corner(lImg, 6)
+if not USE_FULL_BG_IMAGE then
+	local lImg = Instance.new("ImageLabel")
+	lImg.Position = UDim2.fromOffset(0, 153)
+	lImg.Size = UDim2.new(1, 0, 1, -153)
+	lImg.BackgroundTransparency = 1
+	lImg.ScaleType = Enum.ScaleType.Fit
+	lImg.Parent = pLevel
+	corner(lImg, 6)
 
-pcall(function()
-	local assetFn = (typeof(getcustomasset) == "function" and getcustomasset) or (typeof(getsynasset) == "function" and getsynasset)
-	if assetFn and typeof(isfile) == "function" and isfile("StandOut_Configs/level_banner.jpg") then
-		lImg.Image = assetFn("StandOut_Configs/level_banner.jpg")
-	end
-end)
+	pcall(function()
+		local assetFn = (typeof(getcustomasset) == "function" and getcustomasset) or (typeof(getsynasset) == "function" and getsynasset)
+		if assetFn and typeof(isfile) == "function" and isfile("StandOut_Configs/level_banner.jpg") then
+			lImg.Image = assetFn("StandOut_Configs/level_banner.jpg")
+		end
+	end)
+end
 
 local spoofLevel = nil
 local function syncLocalLevel()
