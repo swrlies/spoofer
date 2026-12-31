@@ -1,0 +1,1493 @@
+--=====================================================================
+-- Dexori • Stand Out Visual Suite (Outfits + Gangs + Names + Identity + Server + Level)
+-- Cross-Server Persistent • Client-Side Visual Overrides
+--=====================================================================
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+for _, fnName in ipairs({ "StandOut_OutfitCopierCleanup", "StandOut_GangCopierCleanup" }) do
+	if type(_G[fnName]) == "function" then
+		pcall(_G[fnName])
+		_G[fnName] = nil
+	end
+end
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
+local TextService = game:GetService("TextService")
+local RunService = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local SAVE_DIR = "StandOut_Configs"
+local OUTFITS_PATH = SAVE_DIR .. "/saved_outfits.json"
+local PREFS_PATH = SAVE_DIR .. "/outfit_copier_prefs.json"
+local GANGS_PATH = SAVE_DIR .. "/saved_gangs.json"
+
+local sc = ReplicatedStorage:WaitForChild("StandOutCustomization", 15)
+local Appearance = sc and require(sc:WaitForChild("Appearance"))
+local LookCode = sc and require(sc:WaitForChild("LookCode"))
+
+-- Dexori Palette
+local C_BG = Color3.fromRGB(10, 11, 15)
+local C_CARD = Color3.fromRGB(15, 17, 23)
+local C_CTRL = Color3.fromRGB(21, 24, 33)
+local C_ROW = Color3.fromRGB(19, 22, 30)
+local C_DROP = Color3.fromRGB(16, 19, 26)
+local C_BORDER = Color3.fromRGB(33, 37, 48)
+local C_ACCENT = Color3.fromRGB(43, 110, 255)
+local C_OK = Color3.fromRGB(46, 184, 114)
+local C_ERR = Color3.fromRGB(212, 72, 72)
+local C_TEXT = Color3.fromRGB(234, 238, 245)
+local C_SUB = Color3.fromRGB(132, 141, 160)
+
+local function corner(inst, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r or 6)
+	c.Parent = inst
+end
+
+local function stroke(inst, col, th, tr)
+	local s = Instance.new("UIStroke")
+	s.Color = col or C_BORDER
+	s.Thickness = th or 1
+	s.Transparency = tr or 0
+	s.Parent = inst
+	return s
+end
+
+local function pad(inst, l, r, t, b)
+	local p = Instance.new("UIPadding")
+	p.PaddingLeft = UDim.new(0, l or 8)
+	p.PaddingRight = UDim.new(0, r or l or 8)
+	p.PaddingTop = UDim.new(0, t or 0)
+	p.PaddingBottom = UDim.new(0, b or t or 0)
+	p.Parent = inst
+end
+
+local function ensureDir()
+	if typeof(isfolder) == "function" and typeof(makefolder) == "function" then
+		pcall(function() if not isfolder(SAVE_DIR) then makefolder(SAVE_DIR) end end)
+	end
+end
+
+local function loadJson(path, fallback)
+	if typeof(isfile) ~= "function" or typeof(readfile) ~= "function" then return fallback end
+	local okEx, ex = pcall(isfile, path)
+	if not (okEx and ex) then return fallback end
+	local okR, raw = pcall(readfile, path)
+	if not okR or type(raw) ~= "string" or raw == "" then return fallback end
+	local okD, dec = pcall(function() return HttpService:JSONDecode(raw) end)
+	return (okD and type(dec) == "table") and dec or fallback
+end
+
+local function saveJson(path, tbl)
+	if typeof(writefile) ~= "function" then return false end
+	ensureDir()
+	local okE, raw = pcall(function() return HttpService:JSONEncode(tbl) end)
+	if not okE then return false end
+	return pcall(writefile, path, raw)
+end
+
+local savedOutfits = loadJson(OUTFITS_PATH, {})
+local prefs = loadJson(PREFS_PATH, { autoApply = false, selectedKey = "" })
+local savedGangs = loadJson(GANGS_PATH, {})
+
+local conns = {}
+local overrideConns = {}
+local originalGangAttrs = {}
+local spoofedNames = {}
+local labelLocks = {}
+
+local function lockLabelText(lbl, getter)
+	if not (lbl and lbl:IsA("TextLabel")) then return end
+	if not labelLocks[lbl] then
+		labelLocks[lbl] = { orig = lbl.Text }
+		table.insert(conns, lbl:GetPropertyChangedSignal("Text"):Connect(function()
+			local rec = labelLocks[lbl]
+			if rec and rec.active then
+				local target = rec.getter()
+				if target ~= nil and lbl.Text ~= target then
+					lbl.Text = target
+				end
+			end
+		end))
+	end
+	labelLocks[lbl].getter = getter
+	labelLocks[lbl].active = true
+	local v = getter()
+	if v ~= nil then lbl.Text = v end
+end
+
+local function unlockLabel(lbl)
+	local rec = labelLocks[lbl]
+	if rec then
+		rec.active = false
+		if lbl and lbl.Parent and rec.orig ~= nil then
+			lbl.Text = rec.orig
+		end
+	end
+end
+
+for _, oldName in ipairs({ "StandOut_OutfitCopier", "StandOut_GangCopier" }) do
+	local old = PlayerGui:FindFirstChild(oldName)
+	if old then old:Destroy() end
+end
+
+local sg = Instance.new("ScreenGui")
+sg.Name = "StandOut_OutfitCopier"
+sg.ResetOnSpawn = false
+sg.DisplayOrder = 500
+sg.Parent = PlayerGui
+
+local main = Instance.new("Frame")
+main.Size = UDim2.fromOffset(620, 500)
+main.Position = UDim2.new(0.5, -310, 0.5, -250)
+main.BackgroundColor3 = C_BG
+main.BorderSizePixel = 0
+main.ClipsDescendants = true
+main.Parent = sg
+corner(main, 10)
+stroke(main, C_BORDER, 1, 0)
+
+-- Header
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 40)
+header.BackgroundTransparency = 1
+header.BorderSizePixel = 0
+header.Parent = main
+
+local headerLine = Instance.new("Frame")
+headerLine.Size = UDim2.new(1, 0, 0, 1)
+headerLine.Position = UDim2.new(0, 0, 1, -1)
+headerLine.BackgroundColor3 = C_BORDER
+headerLine.BorderSizePixel = 0
+headerLine.Parent = header
+
+local slashLbl = Instance.new("TextLabel")
+slashLbl.Text = "Stand Out Visual Suite"
+slashLbl.Font = Enum.Font.GothamBold
+slashLbl.TextSize = 13
+slashLbl.TextColor3 = C_TEXT
+slashLbl.BackgroundTransparency = 1
+slashLbl.Position = UDim2.fromOffset(14, 0)
+slashLbl.Size = UDim2.fromOffset(220, 40)
+slashLbl.TextXAlignment = Enum.TextXAlignment.Left
+slashLbl.Parent = header
+
+local minBtn = Instance.new("TextButton")
+minBtn.Text = "–"
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 14
+minBtn.TextColor3 = C_SUB
+minBtn.BackgroundColor3 = C_CTRL
+minBtn.BorderSizePixel = 0
+minBtn.Size = UDim2.fromOffset(26, 26)
+minBtn.Position = UDim2.new(1, -62, 0.5, -13)
+minBtn.Parent = header
+corner(minBtn, 6)
+stroke(minBtn, C_BORDER, 1, 0)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Text = "×"
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 14
+closeBtn.TextColor3 = C_TEXT
+closeBtn.BackgroundColor3 = C_CTRL
+closeBtn.BorderSizePixel = 0
+closeBtn.Size = UDim2.fromOffset(26, 26)
+closeBtn.Position = UDim2.new(1, -32, 0.5, -13)
+closeBtn.Parent = header
+corner(closeBtn, 6)
+stroke(closeBtn, C_BORDER, 1, 0)
+
+-- Tab Bar
+local tabBar = Instance.new("Frame")
+tabBar.Position = UDim2.fromOffset(0, 40)
+tabBar.Size = UDim2.new(1, 0, 0, 34)
+tabBar.BackgroundColor3 = C_BG
+tabBar.BorderSizePixel = 0
+tabBar.Parent = main
+
+local tabLine = Instance.new("Frame")
+tabLine.Size = UDim2.new(1, 0, 0, 1)
+tabLine.Position = UDim2.new(0, 0, 1, -1)
+tabLine.BackgroundColor3 = C_BORDER
+tabLine.BorderSizePixel = 0
+tabLine.Parent = tabBar
+
+local tabList = Instance.new("Frame")
+tabList.Position = UDim2.fromOffset(12, 0)
+tabList.Size = UDim2.new(1, -24, 1, 0)
+tabList.BackgroundTransparency = 1
+tabList.Parent = tabBar
+
+local tabLayout = Instance.new("UIListLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.Padding = UDim.new(0, 6)
+tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
+tabLayout.Parent = tabList
+
+-- Footer
+local footer = Instance.new("Frame")
+footer.Position = UDim2.new(0, 0, 1, -28)
+footer.Size = UDim2.new(1, 0, 0, 28)
+footer.BackgroundColor3 = C_CARD
+footer.BorderSizePixel = 0
+footer.Parent = main
+corner(footer, 10)
+
+local footerFix = Instance.new("Frame")
+footerFix.Size = UDim2.new(1, 0, 0, 10)
+footerFix.BackgroundColor3 = C_CARD
+footerFix.BorderSizePixel = 0
+footerFix.Parent = footer
+
+local footerLine = Instance.new("Frame")
+footerLine.Size = UDim2.new(1, 0, 0, 1)
+footerLine.BackgroundColor3 = C_BORDER
+footerLine.BorderSizePixel = 0
+footerLine.Parent = footer
+
+local menuBadge = Instance.new("TextLabel")
+menuBadge.Text = "Menu  RightShift"
+menuBadge.Font = Enum.Font.GothamMedium
+menuBadge.TextSize = 10
+menuBadge.TextColor3 = C_TEXT
+menuBadge.BackgroundColor3 = C_CTRL
+menuBadge.BorderSizePixel = 0
+menuBadge.Position = UDim2.fromOffset(10, 5)
+menuBadge.Size = UDim2.fromOffset(96, 18)
+menuBadge.Parent = footer
+corner(menuBadge, 4)
+stroke(menuBadge, C_BORDER, 1, 0)
+
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Text = "Ready"
+statusLbl.Font = Enum.Font.Gotham
+statusLbl.TextSize = 10
+statusLbl.TextColor3 = C_SUB
+statusLbl.BackgroundTransparency = 1
+statusLbl.Position = UDim2.fromOffset(114, 0)
+statusLbl.Size = UDim2.new(1, -148, 1, 0)
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+statusLbl.Parent = footer
+
+local resizeGrip = Instance.new("TextButton")
+resizeGrip.Text = ""
+resizeGrip.BackgroundTransparency = 1
+resizeGrip.Position = UDim2.new(1, -24, 0, 2)
+resizeGrip.Size = UDim2.fromOffset(22, 24)
+resizeGrip.Parent = footer
+
+for r = 0, 2 do
+	for c = 0, 2 do
+		if r + c >= 2 then
+			local dot = Instance.new("Frame")
+			dot.Size = UDim2.fromOffset(2, 2)
+			dot.Position = UDim2.fromOffset(4 + c * 5, 6 + r * 5)
+			dot.BackgroundColor3 = C_SUB
+			dot.BorderSizePixel = 0
+			dot.Parent = resizeGrip
+			corner(dot, 1)
+		end
+	end
+end
+
+do
+	local resizing, rStart, rSize = false, nil, nil
+	resizeGrip.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+			resizing = true
+			rStart = inp.Position
+			rSize = main.Size
+		end
+	end)
+	table.insert(conns, UserInputService.InputChanged:Connect(function(inp)
+		if resizing and inp.UserInputType == Enum.UserInputType.MouseMovement then
+			local d = inp.Position - rStart
+			local nw = math.clamp(rSize.X.Offset + d.X, 520, 960)
+			local nh = math.clamp(rSize.Y.Offset + d.Y, 360, 760)
+			main.Size = UDim2.fromOffset(nw, nh)
+		end
+	end))
+	table.insert(conns, UserInputService.InputEnded:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 then resizing = false end
+	end))
+end
+
+local function setStatus(msg, col)
+	statusLbl.Text = msg
+	statusLbl.TextColor3 = col or C_SUB
+end
+
+-- Content Container
+local body = Instance.new("Frame")
+body.Position = UDim2.fromOffset(12, 82)
+body.Size = UDim2.new(1, -24, 1, -118)
+body.BackgroundTransparency = 1
+body.Parent = main
+
+local tabPages = {}
+local tabButtons = {}
+local tabUnderlines = {}
+local activeTab = "Outfits"
+
+local function makeTab(name, idx, widthPx)
+	local btn = Instance.new("TextButton")
+	btn.Text = name
+	btn.Font = Enum.Font.GothamMedium
+	btn.TextSize = 11
+	btn.TextColor3 = (idx == 1) and C_TEXT or C_SUB
+	btn.BackgroundTransparency = 1
+	btn.Size = UDim2.fromOffset(widthPx or 82, 34)
+	btn.LayoutOrder = idx
+	btn.Parent = tabList
+
+	local ul = Instance.new("Frame")
+	ul.Size = UDim2.new(1, -10, 0, 2)
+	ul.Position = UDim2.new(0, 5, 1, -2)
+	ul.BackgroundColor3 = C_ACCENT
+	ul.BorderSizePixel = 0
+	ul.Visible = (idx == 1)
+	ul.Parent = btn
+
+	local page = Instance.new("Frame")
+	page.Size = UDim2.new(1, 0, 1, 0)
+	page.BackgroundTransparency = 1
+	page.Visible = (idx == 1)
+	page.Parent = body
+
+	tabButtons[name] = btn
+	tabUnderlines[name] = ul
+	tabPages[name] = page
+
+	btn.MouseButton1Click:Connect(function()
+		activeTab = name
+		for k, p in pairs(tabPages) do
+			local on = (k == name)
+			p.Visible = on
+			tabButtons[k].TextColor3 = on and C_TEXT or C_SUB
+			tabUnderlines[k].Visible = on
+		end
+	end)
+	return page
+end
+
+local function makeCard(parent, titleText, pos, size)
+	local card = Instance.new("Frame")
+	card.Position = pos
+	card.Size = size
+	card.BackgroundColor3 = C_CARD
+	card.BorderSizePixel = 0
+	card.Parent = parent
+	corner(card, 8)
+	stroke(card, C_BORDER, 1, 0)
+
+	local t = Instance.new("TextLabel")
+	t.Text = titleText
+	t.Font = Enum.Font.GothamBold
+	t.TextSize = 12
+	t.TextColor3 = C_TEXT
+	t.BackgroundTransparency = 1
+	t.Position = UDim2.fromOffset(12, 8)
+	t.Size = UDim2.new(1, -24, 0, 18)
+	t.TextXAlignment = Enum.TextXAlignment.Left
+	t.Parent = card
+
+	local inner = Instance.new("Frame")
+	inner.Position = UDim2.fromOffset(12, 32)
+	inner.Size = UDim2.new(1, -24, 1, -42)
+	inner.BackgroundTransparency = 1
+	inner.Parent = card
+	return inner, card
+end
+
+local function makeInput(parent, placeholder, defaultText, pos, size)
+	local b = Instance.new("TextBox")
+	b.PlaceholderText = placeholder
+	b.Text = defaultText or ""
+	b.Font = Enum.Font.Gotham
+	b.TextSize = 11
+	b.TextColor3 = C_TEXT
+	b.PlaceholderColor3 = C_SUB
+	b.BackgroundColor3 = C_CTRL
+	b.BorderSizePixel = 0
+	b.ClearTextOnFocus = false
+	b.Position = pos
+	b.Size = size
+	b.Parent = parent
+	corner(b, 6)
+	stroke(b, C_BORDER, 1, 0)
+	pad(b, 8, 8)
+	return b
+end
+
+local function makeBtn(parent, text, col, pos, size)
+	local b = Instance.new("TextButton")
+	b.Text = text
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 11
+	b.TextColor3 = C_TEXT
+	b.BackgroundColor3 = col or C_ACCENT
+	b.BorderSizePixel = 0
+	b.Position = pos
+	b.Size = size
+	b.Parent = parent
+	corner(b, 6)
+	if col == C_CTRL then stroke(b, C_BORDER, 1, 0) end
+	return b
+end
+
+local pOutfits = makeTab("Outfits", 1, 74)
+local pGangs = makeTab("Gangs", 2, 70)
+local pNames = makeTab("Names", 3, 72)
+local pIdentity = makeTab("Identity", 4, 78)
+local pServer = makeTab("Server", 5, 72)
+local pLevel = makeTab("Level", 6, 68)
+
+local function findPlayerByQuery(q, defaultLocal)
+	q = tostring(q or ""):gsub("^%s+", ""):gsub("%s+$", ""):lower()
+	if q == "" then return defaultLocal and LocalPlayer or nil end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p.Name:lower() == q or p.DisplayName:lower() == q then return p end
+	end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p.Name:lower():find(q, 1, true) or p.DisplayName:lower():find(q, 1, true) then return p end
+	end
+	return nil
+end
+
+local function attachPlayerAutofill(box, parentFrame, xOffset, yOffset, widthScale, widthOffset, onPicked)
+	local drop = Instance.new("ScrollingFrame")
+	drop.Visible = false
+	drop.Position = UDim2.fromOffset(xOffset, yOffset + 30)
+	drop.Size = UDim2.new(widthScale, widthOffset, 0, 110)
+	drop.BackgroundColor3 = C_DROP
+	drop.BorderSizePixel = 0
+	drop.ScrollBarThickness = 4
+	drop.ScrollBarImageColor3 = C_BORDER
+	drop.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	drop.CanvasSize = UDim2.new()
+	drop.ZIndex = 50
+	drop.Parent = parentFrame
+	corner(drop, 6)
+	stroke(drop, C_ACCENT, 1, 0.2)
+
+	local lay = Instance.new("UIListLayout")
+	lay.Padding = UDim.new(0, 2)
+	lay.SortOrder = Enum.SortOrder.LayoutOrder
+	lay.Parent = drop
+	pad(drop, 3, 3, 3, 3)
+
+	local firstMatch = nil
+	local function refreshDrop()
+		for _, ch in ipairs(drop:GetChildren()) do
+			if ch:IsA("GuiObject") then ch:Destroy() end
+		end
+		local q = box.Text:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+		local matches = {}
+		for _, p in ipairs(Players:GetPlayers()) do
+			if q == "" or p.Name:lower():find(q, 1, true) or p.DisplayName:lower():find(q, 1, true) then
+				table.insert(matches, p)
+			end
+		end
+		table.sort(matches, function(a, b) return a.Name:lower() < b.Name:lower() end)
+		firstMatch = matches[1]
+		if #matches == 0 then drop.Visible = false return end
+		drop.Size = UDim2.new(widthScale, widthOffset, 0, math.min(#matches * 24 + 8, 112))
+		for i, p in ipairs(matches) do
+			local btn = Instance.new("TextButton")
+			btn.Text = (p.DisplayName ~= p.Name) and (p.DisplayName .. " (@" .. p.Name .. ")") or p.Name
+			btn.Font = Enum.Font.Gotham
+			btn.TextSize = 10
+			btn.TextColor3 = C_TEXT
+			btn.BackgroundColor3 = C_CTRL
+			btn.BorderSizePixel = 0
+			btn.Size = UDim2.new(1, 0, 0, 22)
+			btn.TextXAlignment = Enum.TextXAlignment.Left
+			btn.TextTruncate = Enum.TextTruncate.AtEnd
+			btn.LayoutOrder = i
+			btn.ZIndex = 51
+			btn.Parent = drop
+			corner(btn, 4)
+			pad(btn, 6, 6)
+			btn.MouseButton1Click:Connect(function()
+				box.Text = p.Name
+				drop.Visible = false
+				if onPicked then onPicked(p.Name) end
+			end)
+		end
+	end
+
+	box.Focused:Connect(function()
+		refreshDrop()
+		if firstMatch then drop.Visible = true end
+	end)
+	box:GetPropertyChangedSignal("Text"):Connect(function()
+		if box:IsFocused() then
+			refreshDrop()
+			drop.Visible = (firstMatch ~= nil)
+		end
+	end)
+	box.FocusLost:Connect(function(enterPressed)
+		if enterPressed and firstMatch then
+			box.Text = firstMatch.Name
+			drop.Visible = false
+			if onPicked then onPicked(firstMatch.Name) end
+		else
+			task.delay(0.15, function()
+				if not box:IsFocused() then drop.Visible = false end
+			end)
+		end
+	end)
+end
+
+--=====================================================================
+-- TAB 1: OUTFITS
+--=====================================================================
+local oLeft = makeCard(pOutfits, "Capture & Target", UDim2.fromOffset(0, 0), UDim2.new(0.42, -5, 1, 0))
+local oRight = makeCard(pOutfits, "Saved Outfits", UDim2.new(0.42, 5, 0, 0), UDim2.new(0.58, -5, 1, 0))
+
+local function extractPlayerOutfit(plr)
+	if not plr then return nil, "Player not found" end
+	local dataF = plr:FindFirstChild("Data")
+	local cosm = dataF and dataF:FindFirstChild("Cosmetics")
+	local jsonVal = cosm and cosm:FindFirstChild("CharacterAppearanceJSON")
+	if not (jsonVal and jsonVal:IsA("StringValue") and jsonVal.Value ~= "") then
+		return nil, "No CharacterAppearanceJSON found"
+	end
+	local okD, dec = pcall(function() return HttpService:JSONDecode(jsonVal.Value) end)
+	if not (okD and type(dec) == "table") then return nil, "Invalid appearance JSON" end
+	local appData = type(dec.data) == "table" and dec.data or dec
+	local codeStr = ""
+	if LookCode and type(LookCode.Encode) == "function" then
+		local okC, c = pcall(LookCode.Encode, appData)
+		if okC and type(c) == "string" then codeStr = c end
+	end
+	return { name = plr.Name, userId = plr.UserId, savedAt = os.time(), lookCode = codeStr, appearance = appData }
+end
+
+local function clearInventoryWearables(char)
+	local iw = char and char:FindFirstChild("InventoryWearables")
+	if iw then
+		for _, item in ipairs(iw:GetChildren()) do pcall(function() item:Destroy() end) end
+	end
+end
+
+local function applyAppearanceData(appData, targetPlr)
+	if not Appearance then return false, "Appearance module missing" end
+	local plr = targetPlr or LocalPlayer
+	local char = plr.Character
+	if not char then return false, "No character for " .. plr.Name end
+	if type(appData) ~= "table" then return false, "Invalid data" end
+	if overrideConns[plr.UserId] then
+		pcall(function() overrideConns[plr.UserId]:Disconnect() end)
+		overrideConns[plr.UserId] = nil
+	end
+	clearInventoryWearables(char)
+	local ok, err = pcall(Appearance.ApplyLiveCustomization, char, appData)
+	if not ok then return false, tostring(err) end
+	local iw = char:FindFirstChild("InventoryWearables")
+	if iw then
+		clearInventoryWearables(char)
+		overrideConns[plr.UserId] = iw.ChildAdded:Connect(function(child)
+			task.defer(function()
+				if child and child.Parent then pcall(function() child:Destroy() end) end
+			end)
+		end)
+	end
+	return true
+end
+
+local oCapBox = makeInput(oLeft, "Capture from player...", "Edward_Nucleus", UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 28))
+attachPlayerAutofill(oCapBox, oLeft, 0, 0, 1, 0)
+local oCapBtn = makeBtn(oLeft, "Capture & Save", C_ACCENT, UDim2.fromOffset(0, 34), UDim2.new(1, 0, 0, 28))
+
+local oApplyLbl = Instance.new("TextLabel")
+oApplyLbl.Text = "Apply Target (Syncs Tabs)"
+oApplyLbl.Font = Enum.Font.GothamMedium
+oApplyLbl.TextSize = 10
+oApplyLbl.TextColor3 = C_SUB
+oApplyLbl.BackgroundTransparency = 1
+oApplyLbl.Position = UDim2.fromOffset(0, 74)
+oApplyLbl.Size = UDim2.new(1, 0, 0, 16)
+oApplyLbl.TextXAlignment = Enum.TextXAlignment.Left
+oApplyLbl.Parent = oLeft
+
+local gTargetManual, nTargetManual = false, false
+local gTargetBox, nTargetBox
+local function syncTargetFromOutfits(newText)
+	if not gTargetManual and gTargetBox and gTargetBox.Parent then gTargetBox.Text = newText end
+	if not nTargetManual and nTargetBox and nTargetBox.Parent then nTargetBox.Text = newText end
+end
+
+local oApplyBox = makeInput(oLeft, "Target player (blank = you)", LocalPlayer.Name, UDim2.fromOffset(0, 92), UDim2.new(1, 0, 0, 28))
+attachPlayerAutofill(oApplyBox, oLeft, 0, 92, 1, 0, syncTargetFromOutfits)
+oApplyBox:GetPropertyChangedSignal("Text"):Connect(function() syncTargetFromOutfits(oApplyBox.Text) end)
+
+local autoBtn = makeBtn(oLeft, prefs.autoApply and "Auto-Apply on Join: ON" or "Auto-Apply on Join: OFF", prefs.autoApply and C_OK or C_CTRL, UDim2.fromOffset(0, 132), UDim2.new(1, 0, 0, 28))
+
+local oScroll = Instance.new("ScrollingFrame")
+oScroll.Size = UDim2.new(1, 0, 1, 0)
+oScroll.BackgroundTransparency = 1
+oScroll.BorderSizePixel = 0
+oScroll.ScrollBarThickness = 3
+oScroll.ScrollBarImageColor3 = C_BORDER
+oScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+oScroll.CanvasSize = UDim2.new()
+oScroll.Parent = oRight
+
+local oLay = Instance.new("UIListLayout")
+oLay.Padding = UDim.new(0, 7)
+oLay.SortOrder = Enum.SortOrder.LayoutOrder
+oLay.Parent = oScroll
+pad(oScroll, 2, 5, 2, 2)
+
+local rebuildOutfits
+local function applySavedKey(key, targetPlr)
+	local entry = savedOutfits[key]
+	if not entry or type(entry.appearance) ~= "table" then setStatus("Outfit data missing", C_ERR) return end
+	local plr = targetPlr or findPlayerByQuery(oApplyBox.Text, true)
+	if not plr then setStatus("Target player not in server", C_ERR) return end
+	prefs.selectedKey = key
+	saveJson(PREFS_PATH, prefs)
+	local ok, err = applyAppearanceData(entry.appearance, plr)
+	setStatus(ok and ("Applied " .. tostring(entry.name or key) .. " to " .. plr.Name) or tostring(err), ok and C_OK or C_ERR)
+	rebuildOutfits()
+end
+
+rebuildOutfits = function()
+	for _, ch in ipairs(oScroll:GetChildren()) do
+		if ch:IsA("GuiObject") then ch:Destroy() end
+	end
+	local keys = {}
+	for k in pairs(savedOutfits) do table.insert(keys, k) end
+	table.sort(keys, function(a, b) return a:lower() < b:lower() end)
+	for idx, key in ipairs(keys) do
+		local entry = savedOutfits[key]
+		local isSel = (prefs.selectedKey == key)
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, 0, 0, 42)
+		row.BackgroundColor3 = C_ROW
+		row.BorderSizePixel = 0
+		row.LayoutOrder = idx
+		row.Parent = oScroll
+		corner(row, 6)
+		stroke(row, isSel and C_ACCENT or C_BORDER, 1, 0)
+
+		local nameLbl = Instance.new("TextLabel")
+		nameLbl.Text = tostring(entry.name or key)
+		nameLbl.Font = Enum.Font.GothamBold
+		nameLbl.TextSize = 11
+		nameLbl.TextColor3 = C_TEXT
+		nameLbl.BackgroundTransparency = 1
+		nameLbl.Position = UDim2.fromOffset(8, 3)
+		nameLbl.Size = UDim2.new(1, -148, 0, 18)
+		nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+		nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		nameLbl.Parent = row
+
+		local subLbl = Instance.new("TextLabel")
+		subLbl.Text = "uid " .. tostring(entry.userId or "?")
+		subLbl.Font = Enum.Font.Gotham
+		subLbl.TextSize = 9
+		subLbl.TextColor3 = C_SUB
+		subLbl.BackgroundTransparency = 1
+		subLbl.Position = UDim2.fromOffset(8, 21)
+		subLbl.Size = UDim2.new(1, -148, 0, 16)
+		subLbl.TextXAlignment = Enum.TextXAlignment.Left
+		subLbl.Parent = row
+
+		local applyBtn = makeBtn(row, "Apply", C_ACCENT, UDim2.new(1, -138, 0.5, -11), UDim2.fromOffset(50, 22))
+		applyBtn.TextSize = 10
+		applyBtn.MouseButton1Click:Connect(function() applySavedKey(key) end)
+
+		local codeBtn = makeBtn(row, "Code", C_CTRL, UDim2.new(1, -84, 0.5, -11), UDim2.fromOffset(50, 22))
+		codeBtn.TextSize = 10
+		codeBtn.MouseButton1Click:Connect(function()
+			if entry.lookCode and entry.lookCode ~= "" and typeof(setclipboard) == "function" then
+				pcall(setclipboard, entry.lookCode)
+				setStatus("Copied LookCode for " .. tostring(entry.name), C_OK)
+			end
+		end)
+
+		local delBtn = makeBtn(row, "×", C_ERR, UDim2.new(1, -30, 0.5, -11), UDim2.fromOffset(22, 22))
+		delBtn.TextSize = 12
+		delBtn.MouseButton1Click:Connect(function()
+			savedOutfits[key] = nil
+			if prefs.selectedKey == key then prefs.selectedKey = "" end
+			saveJson(OUTFITS_PATH, savedOutfits)
+			saveJson(PREFS_PATH, prefs)
+			setStatus("Deleted " .. tostring(key), C_SUB)
+			rebuildOutfits()
+		end)
+	end
+end
+
+oCapBtn.MouseButton1Click:Connect(function()
+	local plr = findPlayerByQuery(oCapBox.Text, false)
+	if not plr then setStatus("Player not in server", C_ERR) return end
+	local entry, err = extractPlayerOutfit(plr)
+	if not entry then setStatus(tostring(err), C_ERR) return end
+	savedOutfits[plr.Name] = entry
+	prefs.selectedKey = plr.Name
+	saveJson(OUTFITS_PATH, savedOutfits)
+	saveJson(PREFS_PATH, prefs)
+	local targetPlr = findPlayerByQuery(oApplyBox.Text, true)
+	local ok = applyAppearanceData(entry.appearance, targetPlr)
+	setStatus(ok and ("Saved " .. plr.Name .. " & applied to " .. targetPlr.Name) or ("Saved " .. plr.Name), C_OK)
+	rebuildOutfits()
+end)
+
+autoBtn.MouseButton1Click:Connect(function()
+	prefs.autoApply = not (prefs.autoApply == true)
+	autoBtn.Text = prefs.autoApply and "Auto-Apply on Join: ON" or "Auto-Apply on Join: OFF"
+	autoBtn.BackgroundColor3 = prefs.autoApply and C_OK or C_CTRL
+	saveJson(PREFS_PATH, prefs)
+end)
+
+--=====================================================================
+-- TAB 2: GANGS
+--=====================================================================
+local gTop = makeCard(pGangs, "Target & Capture", UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 74))
+local gBottom = makeCard(pGangs, "Saved Gangs", UDim2.fromOffset(0, 82), UDim2.new(1, 0, 1, -82))
+
+local function captureServerGangs()
+	local playerByGang = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		local gid = p:GetAttribute("GangId")
+		if type(gid) == "string" and gid ~= "" then
+			playerByGang[gid] = playerByGang[gid] or {}
+			table.insert(playerByGang[gid], p.Name)
+		end
+	end
+	local gi = ReplicatedStorage:FindFirstChild("GangIdentities")
+	local count = 0
+	if gi then
+		for _, ch in ipairs(gi:GetChildren()) do
+			if ch:IsA("StringValue") and ch.Value ~= "" then
+				local ok, dec = pcall(function() return HttpService:JSONDecode(ch.Value) end)
+				if ok and type(dec) == "table" and dec.Id then
+					savedGangs[dec.Id] = {
+						id = dec.Id,
+						name = dec.Name or ch.Name,
+						revision = dec.Revision or 0,
+						emblem = dec.Emblem,
+						membersSeen = playerByGang[dec.Id] or (savedGangs[dec.Id] and savedGangs[dec.Id].membersSeen) or {},
+						savedAt = os.time(),
+					}
+					count += 1
+				end
+			end
+		end
+	end
+	saveJson(GANGS_PATH, savedGangs)
+	return count
+end
+
+gTargetBox = makeInput(gTop, "Target player (autofill)", LocalPlayer.Name, UDim2.fromOffset(0, 0), UDim2.new(1, -216, 0, 28))
+attachPlayerAutofill(gTargetBox, gTop, 0, 0, 1, -216, function() gTargetManual = true end)
+gTargetBox:GetPropertyChangedSignal("Text"):Connect(function()
+	if gTargetBox:IsFocused() then gTargetManual = true end
+end)
+
+local gResetBtn = makeBtn(gTop, "Reset", C_ERR, UDim2.new(1, -210, 0, 0), UDim2.fromOffset(66, 28))
+local gCapBtn = makeBtn(gTop, "Capture Server Gangs", C_ACCENT, UDim2.new(1, -138, 0, 0), UDim2.fromOffset(138, 28))
+
+local gSearchBox = makeInput(gBottom, "Search gang name or player...", "", UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 28))
+
+local gScroll = Instance.new("ScrollingFrame")
+gScroll.Position = UDim2.fromOffset(0, 34)
+gScroll.Size = UDim2.new(1, 0, 1, -34)
+gScroll.BackgroundTransparency = 1
+gScroll.BorderSizePixel = 0
+gScroll.ScrollBarThickness = 3
+gScroll.ScrollBarImageColor3 = C_BORDER
+gScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+gScroll.CanvasSize = UDim2.new()
+gScroll.Parent = gBottom
+
+local gLay = Instance.new("UIListLayout")
+gLay.Padding = UDim.new(0, 7)
+gLay.SortOrder = Enum.SortOrder.LayoutOrder
+gLay.Parent = gScroll
+pad(gScroll, 2, 5, 2, 2)
+
+local function visualApplyGang(plr, entry)
+	if not plr then return false, "Target player not found" end
+	local gi = ReplicatedStorage:FindFirstChild("GangIdentities")
+	if not gi then return false, "GangIdentities missing" end
+	local gid = tostring(entry.id)
+	local payload = HttpService:JSONEncode({ Id = gid, Revision = entry.revision or 1, Name = entry.name or gid, Emblem = entry.emblem })
+	local sv = gi:FindFirstChild(gid)
+	if not sv then
+		sv = Instance.new("StringValue")
+		sv.Name = gid
+		sv.Value = payload
+		sv.Parent = gi
+	else
+		sv.Value = payload
+	end
+	if not originalGangAttrs[plr.UserId] then
+		originalGangAttrs[plr.UserId] = { GangId = plr:GetAttribute("GangId"), GangTypeId = plr:GetAttribute("GangTypeId") }
+	end
+	plr:SetAttribute("GangId", gid)
+	if not plr:GetAttribute("GangTypeId") then plr:SetAttribute("GangTypeId", "fruit_company") end
+	return true
+end
+
+local function rebuildGangs()
+	for _, ch in ipairs(gScroll:GetChildren()) do
+		if ch:IsA("GuiObject") then ch:Destroy() end
+	end
+	local q = gSearchBox.Text:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+	local entries = {}
+	for _, entry in pairs(savedGangs) do
+		local match = (q == "")
+		if not match then
+			if tostring(entry.name or ""):lower():find(q, 1, true) then match = true end
+			if not match and type(entry.membersSeen) == "table" then
+				for _, m in ipairs(entry.membersSeen) do
+					if tostring(m):lower():find(q, 1, true) then match = true; break end
+				end
+			end
+		end
+		if match then table.insert(entries, entry) end
+	end
+	table.sort(entries, function(a, b) return tostring(a.name or ""):lower() < tostring(b.name or ""):lower() end)
+
+	for idx, entry in ipairs(entries) do
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, 0, 0, 42)
+		row.BackgroundColor3 = C_ROW
+		row.BorderSizePixel = 0
+		row.LayoutOrder = idx
+		row.Parent = gScroll
+		corner(row, 6)
+		stroke(row, C_BORDER, 1, 0)
+
+		local nameLbl = Instance.new("TextLabel")
+		nameLbl.Text = tostring(entry.name or entry.id)
+		nameLbl.Font = Enum.Font.GothamBold
+		nameLbl.TextSize = 11
+		nameLbl.TextColor3 = C_TEXT
+		nameLbl.BackgroundTransparency = 1
+		nameLbl.Position = UDim2.fromOffset(8, 3)
+		nameLbl.Size = UDim2.new(1, -184, 0, 18)
+		nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+		nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		nameLbl.Parent = row
+
+		local partCount = (type(entry.emblem) == "table" and type(entry.emblem.Parts) == "table") and #entry.emblem.Parts or 0
+		local memStr = (type(entry.membersSeen) == "table" and #entry.membersSeen > 0) and (" • " .. table.concat(entry.membersSeen, ", ")) or ""
+		local subLbl = Instance.new("TextLabel")
+		subLbl.Text = tostring(partCount) .. " emblem parts" .. memStr
+		subLbl.Font = Enum.Font.Gotham
+		subLbl.TextSize = 9
+		subLbl.TextColor3 = C_SUB
+		subLbl.BackgroundTransparency = 1
+		subLbl.Position = UDim2.fromOffset(8, 21)
+		subLbl.Size = UDim2.new(1, -184, 0, 16)
+		subLbl.TextXAlignment = Enum.TextXAlignment.Left
+		subLbl.TextTruncate = Enum.TextTruncate.AtEnd
+		subLbl.Parent = row
+
+		local b1 = makeBtn(row, "Name", C_CTRL, UDim2.new(1, -176, 0.5, -11), UDim2.fromOffset(50, 22))
+		b1.TextSize = 10
+		b1.MouseButton1Click:Connect(function()
+			if typeof(setclipboard) == "function" then pcall(setclipboard, tostring(entry.name)); setStatus("Copied name: " .. tostring(entry.name), C_OK) end
+		end)
+
+		local b2 = makeBtn(row, "Symbol", C_CTRL, UDim2.new(1, -122, 0.5, -11), UDim2.fromOffset(54, 22))
+		b2.TextSize = 10
+		b2.MouseButton1Click:Connect(function()
+			if type(entry.emblem) == "table" and typeof(setclipboard) == "function" then
+				pcall(setclipboard, HttpService:JSONEncode(entry.emblem))
+				setStatus("Copied emblem JSON", C_OK)
+			end
+		end)
+
+		local b3 = makeBtn(row, "Visual", C_ACCENT, UDim2.new(1, -64, 0.5, -11), UDim2.fromOffset(56, 22))
+		b3.TextSize = 10
+		b3.MouseButton1Click:Connect(function()
+			local plr = findPlayerByQuery(gTargetBox.Text, true)
+			local ok, err = visualApplyGang(plr, entry)
+			setStatus(ok and ("Applied '" .. tostring(entry.name) .. "' to " .. plr.Name) or tostring(err), ok and C_OK or C_ERR)
+		end)
+	end
+end
+
+gResetBtn.MouseButton1Click:Connect(function()
+	local plr = findPlayerByQuery(gTargetBox.Text, true)
+	if not plr then return end
+	local orig = originalGangAttrs[plr.UserId]
+	if orig then
+		plr:SetAttribute("GangId", orig.GangId)
+		plr:SetAttribute("GangTypeId", orig.GangTypeId)
+		originalGangAttrs[plr.UserId] = nil
+	else
+		plr:SetAttribute("GangId", nil)
+		plr:SetAttribute("GangTypeId", nil)
+	end
+	setStatus("Reset visual gang for " .. plr.Name, C_SUB)
+end)
+
+gCapBtn.MouseButton1Click:Connect(function()
+	local n = captureServerGangs()
+	setStatus("Captured " .. tostring(n) .. " gangs", C_OK)
+	rebuildGangs()
+end)
+
+local searchDebounceId = 0
+gSearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+	searchDebounceId += 1
+	local myId = searchDebounceId
+	task.delay(0.08, function()
+		if myId == searchDebounceId and sg.Parent then
+			rebuildGangs()
+		end
+	end)
+end)
+
+--=====================================================================
+-- TAB 3: NAMES (PlayerList + Overhead Username)
+--=====================================================================
+local nLeft = makeCard(pNames, "Spoof Player Name", UDim2.fromOffset(0, 0), UDim2.new(0.45, -5, 1, 0))
+local nRight = makeCard(pNames, "Active Spoofs", UDim2.new(0.45, 5, 0, 0), UDim2.new(0.55, -5, 1, 0))
+
+local rebuildNamesList
+local function applyNameSpoofToPlayer(plr, dispName, userName)
+	if not plr then return false, "Player not found" end
+	local uid = plr.UserId
+	local rec = spoofedNames[uid]
+	if rec then
+		for _, c in ipairs(rec.conns) do pcall(function() c:Disconnect() end) end
+		rec.conns = {}
+	else
+		rec = { origDisplay = plr.DisplayName, origUser = plr.Name, conns = {} }
+		spoofedNames[uid] = rec
+	end
+	rec.displayName = (dispName ~= "" and dispName) or plr.DisplayName
+	rec.username = (userName ~= "" and userName) or plr.Name
+
+	local function measureWidth(lbl, txt)
+		local params = Instance.new("GetTextBoundsParams")
+		params.Text = txt
+		params.Font = lbl.FontFace
+		params.Size = lbl.TextSize
+		params.Width = 1000
+		local ok, bounds = pcall(function() return TextService:GetTextBoundsAsync(params) end)
+		if ok and bounds then return math.ceil(bounds.X) + 2 end
+		return #txt * (lbl.TextSize * 0.55)
+	end
+
+	local function layoutRow(dLbl, uLbl)
+		local dW = measureWidth(dLbl, rec.displayName)
+		local uW = measureWidth(uLbl, "(@" .. rec.username .. ")")
+		local maxTotal, gap = 200, 5
+		if dW + gap + uW > maxTotal then
+			dW = math.min(dW, 101)
+			uW = math.min(uW, maxTotal - gap - dW)
+		end
+		local startX = math.floor(68 + (maxTotal - (dW + gap + uW)) * 0.5)
+		dLbl.Position = UDim2.new(0, startX, dLbl.Position.Y.Scale, dLbl.Position.Y.Offset)
+		dLbl.Size = UDim2.new(0, dW, dLbl.Size.Y.Scale, dLbl.Size.Y.Offset)
+		uLbl.Position = UDim2.new(0, startX + dW + gap, uLbl.Position.Y.Scale, uLbl.Position.Y.Offset)
+		uLbl.Size = UDim2.new(0, uW, uLbl.Size.Y.Scale, uLbl.Size.Y.Offset)
+	end
+
+	local function syncRow()
+		local plGui = PlayerGui:FindFirstChild("PlayerList")
+		local list = plGui and plGui:FindFirstChild("Panel") and plGui.Panel:FindFirstChild("List")
+		local row = list and list:FindFirstChild("Player_" .. tostring(uid))
+		local btn = row and row:FindFirstChild("Button")
+		if btn then
+			local dLbl = btn:FindFirstChild("DisplayName")
+			local uLbl = btn:FindFirstChild("Username")
+			if dLbl and dLbl:IsA("TextLabel") and uLbl and uLbl:IsA("TextLabel") then
+				if not rec.origDSize then
+					rec.origDPos, rec.origDSize = dLbl.Position, dLbl.Size
+					rec.origUPos, rec.origUSize = uLbl.Position, uLbl.Size
+				end
+				dLbl.Text = rec.displayName
+				uLbl.Text = "(@" .. rec.username .. ")"
+				layoutRow(dLbl, uLbl)
+				table.insert(rec.conns, dLbl:GetPropertyChangedSignal("Text"):Connect(function()
+					if spoofedNames[uid] and dLbl.Text ~= spoofedNames[uid].displayName then
+						dLbl.Text = spoofedNames[uid].displayName
+						layoutRow(dLbl, uLbl)
+					end
+				end))
+				table.insert(rec.conns, dLbl:GetPropertyChangedSignal("Size"):Connect(function()
+					if spoofedNames[uid] then task.defer(function() if spoofedNames[uid] and dLbl.Parent and uLbl.Parent then layoutRow(dLbl, uLbl) end end) end
+				end))
+				table.insert(rec.conns, uLbl:GetPropertyChangedSignal("Text"):Connect(function()
+					if spoofedNames[uid] then
+						local tu = "(@" .. spoofedNames[uid].username .. ")"
+						if uLbl.Text ~= tu then uLbl.Text = tu; layoutRow(dLbl, uLbl) end
+					end
+				end))
+			end
+		end
+	end
+
+	local hookedLabels = {}
+	local function bindNpcName(npcName)
+		if not (npcName and npcName:IsA("TextLabel")) then return end
+		if not rec.origOverhead then rec.origOverhead = npcName.Text end
+		if npcName.Text ~= rec.username then npcName.Text = rec.username end
+		if hookedLabels[npcName] then return end
+		hookedLabels[npcName] = true
+		table.insert(rec.conns, npcName:GetPropertyChangedSignal("Text"):Connect(function()
+			if spoofedNames[uid] and npcName.Text ~= spoofedNames[uid].username then
+				npcName.Text = spoofedNames[uid].username
+			end
+		end))
+	end
+
+	local function syncOverhead()
+		local mainHud = PlayerGui:FindFirstChild("MainHUD")
+		local ohBars = mainHud and mainHud:FindFirstChild("OverheadHealthBars")
+		local bb = ohBars and ohBars:FindFirstChild(plr.Name)
+		if bb then
+			bindNpcName(bb:FindFirstChild("NpcName"))
+			if not hookedLabels[bb] then
+				hookedLabels[bb] = true
+				table.insert(rec.conns, bb.ChildAdded:Connect(function(ch)
+					if ch.Name == "NpcName" then task.defer(function() if spoofedNames[uid] then bindNpcName(ch) end end) end
+				end))
+			end
+		end
+	end
+
+	local function syncChar(char)
+		if not char then return end
+		local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+		if hum then
+			hum.DisplayName = rec.displayName
+			table.insert(rec.conns, hum:GetPropertyChangedSignal("DisplayName"):Connect(function()
+				if spoofedNames[uid] and hum.DisplayName ~= spoofedNames[uid].displayName then
+					hum.DisplayName = spoofedNames[uid].displayName
+				end
+			end))
+			local lastHealthSync = 0
+			table.insert(rec.conns, hum.HealthChanged:Connect(function()
+				if spoofedNames[uid] then
+					local now = os.clock()
+					if now - lastHealthSync >= 0.05 then
+						lastHealthSync = now
+						syncOverhead()
+						RunService.Heartbeat:Once(function()
+							if spoofedNames[uid] then syncOverhead() end
+						end)
+					end
+				end
+			end))
+		end
+	end
+
+	syncRow()
+	syncOverhead()
+	syncChar(plr.Character)
+	table.insert(rec.conns, plr.CharacterAdded:Connect(function(ch) syncChar(ch); task.delay(0.25, syncOverhead) end))
+	local plGui = PlayerGui:FindFirstChild("PlayerList")
+	local list = plGui and plGui:FindFirstChild("Panel") and plGui.Panel:FindFirstChild("List")
+	if list then table.insert(rec.conns, list.ChildAdded:Connect(function(ch) if ch.Name == ("Player_" .. tostring(uid)) then task.defer(syncRow) end end)) end
+	local mainHud = PlayerGui:FindFirstChild("MainHUD")
+	local ohBars = mainHud and mainHud:FindFirstChild("OverheadHealthBars")
+	if ohBars then table.insert(rec.conns, ohBars.ChildAdded:Connect(function(ch) if ch.Name == plr.Name then task.defer(syncOverhead) end end)) end
+	return true
+end
+
+local function resetNameSpoof(uid)
+	local rec = spoofedNames[uid]
+	if not rec then return end
+	for _, c in ipairs(rec.conns) do pcall(function() c:Disconnect() end) end
+	spoofedNames[uid] = nil
+	local plr = Players:GetPlayerByUserId(uid)
+	if plr then
+		local plGui = PlayerGui:FindFirstChild("PlayerList")
+		local list = plGui and plGui:FindFirstChild("Panel") and plGui.Panel:FindFirstChild("List")
+		local row = list and list:FindFirstChild("Player_" .. tostring(uid))
+		local btn = row and row:FindFirstChild("Button")
+		if btn then
+			local dLbl, uLbl = btn:FindFirstChild("DisplayName"), btn:FindFirstChild("Username")
+			if dLbl then dLbl.Text = rec.origDisplay; if rec.origDPos then dLbl.Position = rec.origDPos end; if rec.origDSize then dLbl.Size = rec.origDSize end end
+			if uLbl then uLbl.Text = "(@" .. rec.origUser .. ")"; if rec.origUPos then uLbl.Position = rec.origUPos end; if rec.origUSize then uLbl.Size = rec.origUSize end end
+		end
+		local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+		if hum then hum.DisplayName = rec.origDisplay end
+		local mainHud = PlayerGui:FindFirstChild("MainHUD")
+		local ohBars = mainHud and mainHud:FindFirstChild("OverheadHealthBars")
+		local bb = ohBars and ohBars:FindFirstChild(plr.Name)
+		local npcName = bb and bb:FindFirstChild("NpcName")
+		if npcName and npcName:IsA("TextLabel") then npcName.Text = rec.origOverhead or rec.origUser end
+	end
+end
+
+nTargetBox = makeInput(nLeft, "Target player (autofill)", LocalPlayer.Name, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 28))
+attachPlayerAutofill(nTargetBox, nLeft, 0, 0, 1, 0, function() nTargetManual = true end)
+nTargetBox:GetPropertyChangedSignal("Text"):Connect(function() if nTargetBox:IsFocused() then nTargetManual = true end end)
+
+local nDispBox = makeInput(nLeft, "Display Name (e.g. Roger)", "", UDim2.fromOffset(0, 36), UDim2.new(1, 0, 0, 28))
+local nUserBox = makeInput(nLeft, "Username (e.g. roger_bob)", "", UDim2.fromOffset(0, 72), UDim2.new(1, 0, 0, 28))
+local nApplyBtn = makeBtn(nLeft, "Apply Visual Name", C_ACCENT, UDim2.fromOffset(0, 110), UDim2.new(1, 0, 0, 28))
+local nResetAllBtn = makeBtn(nLeft, "Reset All Names", C_ERR, UDim2.fromOffset(0, 144), UDim2.new(1, 0, 0, 26))
+
+local nScroll = Instance.new("ScrollingFrame")
+nScroll.Size = UDim2.new(1, 0, 1, 0)
+nScroll.BackgroundTransparency = 1
+nScroll.BorderSizePixel = 0
+nScroll.ScrollBarThickness = 3
+nScroll.ScrollBarImageColor3 = C_BORDER
+nScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+nScroll.CanvasSize = UDim2.new()
+nScroll.Parent = nRight
+
+local nLay = Instance.new("UIListLayout")
+nLay.Padding = UDim.new(0, 7)
+nLay.SortOrder = Enum.SortOrder.LayoutOrder
+nLay.Parent = nScroll
+pad(nScroll, 2, 5, 2, 2)
+
+rebuildNamesList = function()
+	for _, ch in ipairs(nScroll:GetChildren()) do if ch:IsA("GuiObject") then ch:Destroy() end end
+	for uid, rec in pairs(spoofedNames) do
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, 0, 0, 38)
+		row.BackgroundColor3 = C_ROW
+		row.BorderSizePixel = 0
+		row.Parent = nScroll
+		corner(row, 6)
+		stroke(row, C_BORDER, 1, 0)
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Text = rec.displayName .. " (@" .. rec.username .. ") ← " .. rec.origUser
+		lbl.Font = Enum.Font.GothamBold
+		lbl.TextSize = 10
+		lbl.TextColor3 = C_TEXT
+		lbl.BackgroundTransparency = 1
+		lbl.Position = UDim2.fromOffset(8, 0)
+		lbl.Size = UDim2.new(1, -66, 1, 0)
+		lbl.TextXAlignment = Enum.TextXAlignment.Left
+		lbl.TextTruncate = Enum.TextTruncate.AtEnd
+		lbl.Parent = row
+
+		local rBtn = makeBtn(row, "Reset", C_ERR, UDim2.new(1, -56, 0.5, -10), UDim2.fromOffset(50, 20))
+		rBtn.TextSize = 10
+		rBtn.MouseButton1Click:Connect(function() resetNameSpoof(uid); setStatus("Reset " .. rec.origUser, C_SUB); rebuildNamesList() end)
+	end
+end
+
+nApplyBtn.MouseButton1Click:Connect(function()
+	local plr = findPlayerByQuery(nTargetBox.Text, true)
+	if not plr then setStatus("Target player not in server", C_ERR) return end
+	local d = nDispBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
+	local u = nUserBox.Text:gsub("^%s+", ""):gsub("%s+$", ""):gsub("^@", "")
+	applyNameSpoofToPlayer(plr, d, u)
+	setStatus("Renamed " .. plr.Name .. " → " .. d .. " (@" .. u .. ")", C_OK)
+	rebuildNamesList()
+end)
+
+nResetAllBtn.MouseButton1Click:Connect(function()
+	local uids = {}; for uid in pairs(spoofedNames) do table.insert(uids, uid) end
+	for _, uid in ipairs(uids) do resetNameSpoof(uid) end
+	setStatus("Reset all spoofed names", C_SUB)
+	rebuildNamesList()
+end)
+
+--=====================================================================
+-- TAB 4: IDENTITY (Topbar Left-of-FPS Local Username & UserId)
+--=====================================================================
+local iCard = makeCard(pIdentity, "Topbar Identity", UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 175))
+local iUserBox = makeInput(iCard, "Username", "", UDim2.fromOffset(0, 0), UDim2.new(0.5, -4, 0, 30))
+local iIdBox = makeInput(iCard, "UserId", "", UDim2.new(0.5, 4, 0, 0), UDim2.new(0.5, -4, 0, 30))
+local iApplyBtn = makeBtn(iCard, "Apply Topbar Identity", C_ACCENT, UDim2.fromOffset(0, 40), UDim2.new(1, -110, 0, 30))
+local iResetBtn = makeBtn(iCard, "Reset", C_ERR, UDim2.new(1, -102, 0, 40), UDim2.fromOffset(102, 30))
+
+local iNote = Instance.new("TextLabel")
+iNote.Text = "Updates PlayerGui.Topbar.TopbarContainer.User and .Data (shown next to FPS) locally."
+iNote.Font = Enum.Font.Gotham
+iNote.TextSize = 10
+iNote.TextColor3 = C_SUB
+iNote.BackgroundTransparency = 1
+iNote.Position = UDim2.fromOffset(0, 80)
+iNote.Size = UDim2.new(1, 0, 0, 20)
+iNote.TextXAlignment = Enum.TextXAlignment.Left
+iNote.Parent = iCard
+
+local spoofTopUser, spoofTopId = nil, nil
+iApplyBtn.MouseButton1Click:Connect(function()
+	local tc = PlayerGui:FindFirstChild("Topbar") and PlayerGui.Topbar:FindFirstChild("TopbarContainer")
+	if not tc then setStatus("TopbarContainer not found", C_ERR) return end
+	local uTxt = iUserBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
+	local idTxt = iIdBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
+	if uTxt ~= "" then
+		spoofTopUser = uTxt
+		lockLabelText(tc:FindFirstChild("User"), function() return spoofTopUser end)
+	end
+	if idTxt ~= "" then
+		spoofTopId = idTxt
+		lockLabelText(tc:FindFirstChild("Data"), function() return spoofTopId end)
+	end
+	setStatus("Topbar set to " .. (spoofTopUser or "?") .. " • " .. (spoofTopId or "?"), C_OK)
+end)
+
+iResetBtn.MouseButton1Click:Connect(function()
+	local tc = PlayerGui:FindFirstChild("Topbar") and PlayerGui.Topbar:FindFirstChild("TopbarContainer")
+	spoofTopUser, spoofTopId = nil, nil
+	if tc then
+		unlockLabel(tc:FindFirstChild("User"))
+		unlockLabel(tc:FindFirstChild("Data"))
+	end
+	setStatus("Restored original Topbar identity", C_SUB)
+end)
+
+--=====================================================================
+-- TAB 5: SERVER (Server Name & Region)
+--=====================================================================
+local sCard = makeCard(pServer, "Server Name & Region Spoofer", UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 150))
+local sNameBox = makeInput(sCard, "Server Name", "", UDim2.fromOffset(0, 0), UDim2.new(0.5, -4, 0, 30))
+local sRegBox = makeInput(sCard, "Region", "Seattle, United States", UDim2.new(0.5, 4, 0, 0), UDim2.new(0.5, -4, 0, 30))
+local sApplyBtn = makeBtn(sCard, "Apply Server & Region", C_ACCENT, UDim2.fromOffset(0, 40), UDim2.new(1, -110, 0, 30))
+local sResetBtn = makeBtn(sCard, "Reset", C_ERR, UDim2.new(1, -102, 0, 40), UDim2.fromOffset(102, 30))
+
+local sNote = Instance.new("TextLabel")
+sNote.Text = "Updates PlayerGui.Topbar.TopbarContainer.Server and .Area locally."
+sNote.Font = Enum.Font.Gotham
+sNote.TextSize = 10
+sNote.TextColor3 = C_SUB
+sNote.BackgroundTransparency = 1
+sNote.Position = UDim2.fromOffset(0, 80)
+sNote.Size = UDim2.new(1, 0, 0, 20)
+sNote.TextXAlignment = Enum.TextXAlignment.Left
+sNote.Parent = sCard
+
+local sRandCard = makeCard(pServer, "Server Name Randomizer", UDim2.fromOffset(0, 158), UDim2.new(1, 0, 0, 110))
+local sRandBtn = makeBtn(sRandCard, "Randomize Server Name", C_CTRL, UDim2.fromOffset(0, 0), UDim2.new(0.5, -4, 0, 30))
+local sRandApplyBtn = makeBtn(sRandCard, "Randomize & Apply", C_ACCENT, UDim2.new(0.5, 4, 0, 0), UDim2.new(0.5, -4, 0, 30))
+local sRandNote = Instance.new("TextLabel")
+sRandNote.Text = "Generates Stand Out style names (e.g. Lucky Narancia, Bizarre Anteater) + live ServerBrowser words."
+sRandNote.Font = Enum.Font.Gotham
+sRandNote.TextSize = 10
+sRandNote.TextColor3 = C_SUB
+sRandNote.BackgroundTransparency = 1
+sRandNote.Position = UDim2.fromOffset(0, 40)
+sRandNote.Size = UDim2.new(1, 0, 0, 20)
+sRandNote.TextXAlignment = Enum.TextXAlignment.Left
+sRandNote.Parent = sRandCard
+
+local serverAdjs = { "Lucky", "Bizarre", "Golden", "Crimson", "Silver", "Phantom", "Diamond", "Stone", "Steel", "Shadow", "Crazy", "Star", "Sticky", "Purple", "Emerald", "Silent", "Wild", "Electric", "Heavy", "Noble", "Fierce", "Cosmic" }
+local serverNouns = { "Narancia", "Jotaro", "Giorno", "Josuke", "Bruno", "Mista", "Polnareff", "Kakyoin", "Joseph", "Jolyne", "Johnny", "Gyro", "Pucci", "Kira", "Diavolo", "Anteater", "Chariot", "Experience", "Platinum", "Overdrive", "Requiem", "Horizon" }
+
+local function pickRandomServerName()
+	local adjs, nouns = table.clone(serverAdjs), table.clone(serverNouns)
+	pcall(function()
+		local menus = PlayerGui:FindFirstChild("Menus")
+		local sb = menus and menus:FindFirstChild("ServerBrowser")
+		local panel = sb and sb:FindFirstChild("Panel")
+		local list = panel and panel:FindFirstChild("Servers")
+		if list then
+			for _, d in ipairs(list:GetDescendants()) do
+				if d.Name == "ServerName" and d:IsA("TextLabel") and d.Text ~= "" then
+					local w1, w2 = d.Text:match("^(%S+)%s+(%S+)$")
+					if w1 and w2 then
+						table.insert(adjs, w1)
+						table.insert(nouns, w2)
+					end
+				end
+			end
+		end
+	end)
+	return adjs[math.random(1, #adjs)] .. " " .. nouns[math.random(1, #nouns)]
+end
+
+local spoofServerName, spoofRegion = nil, nil
+sApplyBtn.MouseButton1Click:Connect(function()
+	local tc = PlayerGui:FindFirstChild("Topbar") and PlayerGui.Topbar:FindFirstChild("TopbarContainer")
+	if not tc then setStatus("TopbarContainer not found", C_ERR) return end
+	local sn = sNameBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
+	local rg = sRegBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
+	if sn ~= "" then
+		spoofServerName = sn
+		lockLabelText(tc:FindFirstChild("Server"), function() return spoofServerName end)
+	end
+	if rg ~= "" then
+		spoofRegion = rg
+		lockLabelText(tc:FindFirstChild("Area"), function() return spoofRegion end)
+	end
+	setStatus("Server set to " .. (spoofServerName or "?") .. " (" .. (spoofRegion or "?") .. ")", C_OK)
+end)
+
+sResetBtn.MouseButton1Click:Connect(function()
+	local tc = PlayerGui:FindFirstChild("Topbar") and PlayerGui.Topbar:FindFirstChild("TopbarContainer")
+	spoofServerName, spoofRegion = nil, nil
+	if tc then
+		unlockLabel(tc:FindFirstChild("Server"))
+		unlockLabel(tc:FindFirstChild("Area"))
+	end
+	setStatus("Restored original Server & Region", C_SUB)
+end)
+
+sRandBtn.MouseButton1Click:Connect(function()
+	local picked = pickRandomServerName()
+	sNameBox.Text = picked
+	setStatus("Generated: " .. picked, C_SUB)
+end)
+
+sRandApplyBtn.MouseButton1Click:Connect(function()
+	local picked = pickRandomServerName()
+	sNameBox.Text = picked
+	local tc = PlayerGui:FindFirstChild("Topbar") and PlayerGui.Topbar:FindFirstChild("TopbarContainer")
+	if not tc then setStatus("TopbarContainer not found", C_ERR) return end
+	spoofServerName = picked
+	lockLabelText(tc:FindFirstChild("Server"), function() return spoofServerName end)
+	setStatus("Server set to " .. picked, C_OK)
+end)
+
+--=====================================================================
+-- TAB 6: LEVEL (Local Level Number on HUD + PlayerList)
+--=====================================================================
+local lCard = makeCard(pLevel, "Local Level Spoofer", UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 145))
+local lBox = makeInput(lCard, "Level Number", "", UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 30))
+local lApplyBtn = makeBtn(lCard, "Apply Visual Level", C_ACCENT, UDim2.fromOffset(0, 40), UDim2.new(1, -110, 0, 30))
+local lResetBtn = makeBtn(lCard, "Reset", C_ERR, UDim2.new(1, -102, 0, 40), UDim2.fromOffset(102, 30))
+
+local lNote = Instance.new("TextLabel")
+lNote.Text = "Updates MainHUD.MainBars.MainBg.Level (Level: X) and your PlayerList LV. box locally."
+lNote.Font = Enum.Font.Gotham
+lNote.TextSize = 10
+lNote.TextColor3 = C_SUB
+lNote.BackgroundTransparency = 1
+lNote.Position = UDim2.fromOffset(0, 78)
+lNote.Size = UDim2.new(1, 0, 0, 20)
+lNote.TextXAlignment = Enum.TextXAlignment.Left
+lNote.Parent = lCard
+
+local lImg = Instance.new("ImageLabel")
+lImg.Position = UDim2.fromOffset(0, 153)
+lImg.Size = UDim2.new(1, 0, 1, -153)
+lImg.BackgroundTransparency = 1
+lImg.ScaleType = Enum.ScaleType.Fit
+lImg.Parent = pLevel
+corner(lImg, 6)
+
+pcall(function()
+	local assetFn = (typeof(getcustomasset) == "function" and getcustomasset) or (typeof(getsynasset) == "function" and getsynasset)
+	if assetFn and typeof(isfile) == "function" and isfile("StandOut_Configs/level_banner.jpg") then
+		lImg.Image = assetFn("StandOut_Configs/level_banner.jpg")
+	end
+end)
+
+local spoofLevel = nil
+local function syncLocalLevel()
+	if not spoofLevel then return end
+	local hudLvl = PlayerGui:FindFirstChild("MainHUD") and PlayerGui.MainHUD:FindFirstChild("MainBars") and PlayerGui.MainHUD.MainBars:FindFirstChild("MainBg") and PlayerGui.MainHUD.MainBars.MainBg:FindFirstChild("Level")
+	if hudLvl then lockLabelText(hudLvl, function() return "Level: " .. spoofLevel end) end
+	local plGui = PlayerGui:FindFirstChild("PlayerList")
+	local list = plGui and plGui:FindFirstChild("Panel") and plGui.Panel:FindFirstChild("List")
+	local row = list and list:FindFirstChild("Player_" .. tostring(LocalPlayer.UserId))
+	local plLvl = row and row:FindFirstChild("Button") and row.Button:FindFirstChild("Level")
+	if plLvl then lockLabelText(plLvl, function() return spoofLevel end) end
+end
+
+lApplyBtn.MouseButton1Click:Connect(function()
+	local lv = lBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
+	if lv == "" then setStatus("Enter a level number", C_ERR) return end
+	spoofLevel = lv
+	syncLocalLevel()
+	setStatus("Visual Level set to " .. spoofLevel .. "!", C_OK)
+end)
+
+lResetBtn.MouseButton1Click:Connect(function()
+	spoofLevel = nil
+	local hudLvl = PlayerGui:FindFirstChild("MainHUD") and PlayerGui.MainHUD:FindFirstChild("MainBars") and PlayerGui.MainHUD.MainBars:FindFirstChild("MainBg") and PlayerGui.MainHUD.MainBars.MainBg:FindFirstChild("Level")
+	if hudLvl then unlockLabel(hudLvl) end
+	local plGui = PlayerGui:FindFirstChild("PlayerList")
+	local list = plGui and plGui:FindFirstChild("Panel") and plGui.Panel:FindFirstChild("List")
+	local row = list and list:FindFirstChild("Player_" .. tostring(LocalPlayer.UserId))
+	local plLvl = row and row:FindFirstChild("Button") and row.Button:FindFirstChild("Level")
+	if plLvl then unlockLabel(plLvl) end
+	setStatus("Restored original Level", C_SUB)
+end)
+
+-- Dragging & Window controls
+local dragging, dragStart, startPos = false, nil, nil
+header.InputBegan:Connect(function(inp)
+	if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+		dragging = true
+		dragStart = inp.Position
+		startPos = main.Position
+	end
+end)
+table.insert(conns, UserInputService.InputChanged:Connect(function(inp)
+	if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
+		local d = inp.Position - dragStart
+		main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end
+end))
+table.insert(conns, UserInputService.InputEnded:Connect(function(inp)
+	if inp.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+end))
+
+local minimized = false
+minBtn.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	body.Visible = not minimized
+	tabBar.Visible = not minimized
+	footer.Visible = not minimized
+	main.Size = minimized and UDim2.fromOffset(620, 40) or UDim2.fromOffset(620, 500)
+	minBtn.Text = minimized and "+" or "–"
+end)
+
+closeBtn.MouseButton1Click:Connect(function()
+	if type(_G.StandOut_OutfitCopierCleanup) == "function" then _G.StandOut_OutfitCopierCleanup() end
+end)
+
+table.insert(conns, UserInputService.InputBegan:Connect(function(inp, gp)
+	if not gp and inp.KeyCode == Enum.KeyCode.RightShift then sg.Enabled = not sg.Enabled end
+end))
+
+table.insert(conns, LocalPlayer.CharacterAdded:Connect(function(char)
+	if prefs.autoApply and prefs.selectedKey ~= "" and savedOutfits[prefs.selectedKey] then
+		task.delay(0.8, function()
+			if char.Parent and savedOutfits[prefs.selectedKey] then
+				applyAppearanceData(savedOutfits[prefs.selectedKey].appearance, LocalPlayer)
+			end
+		end)
+	end
+	if spoofLevel then task.delay(0.5, syncLocalLevel) end
+end))
+
+_G.StandOut_OutfitCopierCleanup = function()
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	for _, c in pairs(overrideConns) do pcall(function() c:Disconnect() end) end
+	table.clear(overrideConns)
+	for lbl in pairs(labelLocks) do unlockLabel(lbl) end
+	local uids = {}; for uid in pairs(spoofedNames) do table.insert(uids, uid) end
+	for _, uid in ipairs(uids) do resetNameSpoof(uid) end
+	if sg and sg.Parent then sg:Destroy() end
+end
+
+local ed = findPlayerByQuery("Edward_Nucleus", false)
+if ed and not savedOutfits[ed.Name] then
+	local entry = extractPlayerOutfit(ed)
+	if entry then
+		savedOutfits[ed.Name] = entry
+		prefs.selectedKey = ed.Name
+		saveJson(OUTFITS_PATH, savedOutfits)
+		saveJson(PREFS_PATH, prefs)
+	end
+end
+
+captureServerGangs()
+rebuildOutfits()
+rebuildGangs()
+rebuildNamesList()
+if prefs.autoApply and prefs.selectedKey ~= "" and savedOutfits[prefs.selectedKey] then
+	task.defer(function() applySavedKey(prefs.selectedKey, LocalPlayer) end)
+end
